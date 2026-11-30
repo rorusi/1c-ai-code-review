@@ -68,7 +68,7 @@ def run_bsl_analysis(cfg, file_path: str) -> list:
         if not report.exists():
             print("Отчёт не создан. returncode =", r.returncode)
             print(r.stderr[-1500:])
-            return []
+            return None
 
         try:
             data = json.loads(report.read_text(encoding="utf-8"))
@@ -93,6 +93,9 @@ EXPLAIN_PROMPT = (
     "если причина в опечатке в имени, скажи об этом; пиши по-русски."
 )
 
+class ModelError(Exception):
+    pass
+
 def explain_issue(client, cfg, code: str, issue: dict) -> str:
     lines = code.splitlines()
     n = issue["line"]
@@ -105,9 +108,15 @@ def explain_issue(client, cfg, code: str, issue: dict) -> str:
                                   {"role": "user", "content": user}],
                         think=False,
                         options={"temperature": cfg["temperature"], "num_ctx": cfg["num_ctx"]})
-        return r["message"]["content"].strip()
     except Exception as e:
-        return f"(ИИ недоступен: {e})"
+        raise ModelError(f"Ошибка вызова модели: {e}") from e
+
+    text = (r["message"]["content"] or "").strip()
+    if not text:
+        raise ModelError("Пустой ответ модели")
+    if getattr(r, "done_reason", None) == "length":
+        raise ModelError("Ответ модели оборван по лимиту токенов")
+    return text
 
 def build_report(client, cfg, file_rel_path: str, code: str, issues: list) -> str:
     if not issues:
@@ -197,7 +206,12 @@ if __name__ == "__main__":
 
         client = ollama.Client(host=cfg["ollama_host"], timeout=cfg["model_timeout_sec"])
 
-        part = build_report(client, cfg, file_rel_path, code, issues)
+        try:
+            part = build_report(client, cfg, file_rel_path, code, issues)
+        except ModelError as e:
+            print(f"Проверка не завершена: {e}")
+            sys.exit(1)
+
         if analyzer_failed:
             part = ("BSL Language Server не отработал, ниже только "
                     "результаты дополнительных проверок.\n\n") + part
