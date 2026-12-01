@@ -5,6 +5,8 @@ import json
 import smtplib
 import markdown
 import tempfile
+import time
+from datetime import datetime
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from pathlib import Path
@@ -28,6 +30,8 @@ DEFAULT = {
     "max_diff_chars": 3000,
     "max_issues_per_file": 15,
     "work_dir": "_bsl_tmp",
+    "reports_dir": "reports",
+    "state_dir": "state",
     "smtp_timeout_sec": 15,
     "smtp_server": "smtp.yandex.ru",
     "smtp_port": 465,
@@ -41,8 +45,9 @@ def load_config(path: Path) -> dict:
     for key in ("repo_path", "bsl_ls_path"):
         if not cfg[key]:
             sys.exit(f"В {path} не задано поле {key}")
-    p = Path(cfg["work_dir"])
-    cfg["work_dir"] = p if p.is_absolute() else HERE / p
+    for key in ("work_dir", "reports_dir", "state_dir"):
+        p = Path(cfg[key])
+        cfg[key] = p if p.is_absolute() else HERE / p
     return cfg
 
 def run_bsl_analysis(cfg, code: str, suffix: str) -> list:
@@ -138,6 +143,21 @@ def build_report(client, cfg, file_rel_path: str, code: str, diff_text: str, iss
         out.append(f"- **Строка {i['line']} [{i['code']}]:** {explain_issue(client, cfg, code, diff_text, i)}")
     return "\n".join(out) + "\n"
 
+def read_last_checked(cfg) -> str:
+    f = cfg["state_dir"] / "last_checked.txt"
+    return f.read_text(encoding="utf-8").strip() if f.exists() else ""
+
+def write_last_checked(cfg, sha: str):
+    cfg["state_dir"].mkdir(parents=True, exist_ok=True)
+    (cfg["state_dir"] / "last_checked.txt").write_text(sha, encoding="utf-8")
+
+def save_result(cfg, sha: str, report, meta: dict):
+    cfg["reports_dir"].mkdir(parents=True, exist_ok=True)
+    if report is not None:
+        (cfg["reports_dir"] / f"{sha}.md").write_text(report, encoding="utf-8")
+    (cfg["reports_dir"] / f"{sha}.json").write_text(
+        json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+
 def send_email_report(cfg, target_email: str, ai_report_md: str):
     password = os.environ.get("SMTP_PASSWORD")
 
@@ -171,8 +191,10 @@ def send_email_report(cfg, target_email: str, ai_report_md: str):
             server.login(cfg["smtp_user"], password)
             server.sendmail(cfg["smtp_user"], target_email, msg.as_string())
         print(f"Сводный отчет успешно отправлен на почту: {target_email}")
+        return True
     except Exception as e:
         print(f"Не удалось отправить email: {e}")
+        return False
 
 if __name__ == "__main__":
     cfg = load_config(HERE / "config.json")
@@ -182,6 +204,17 @@ if __name__ == "__main__":
 
     author = last_commit.author.name
     fallback_email = last_commit.author.email
+
+    sha = last_commit.hexsha
+
+    if read_last_checked(cfg) == sha:
+        print(f"Коммит {sha[:8]} уже проверен. Завершение.")
+        sys.exit(0)
+
+    started = time.time()
+    meta = {"commit": sha, "author": author, "model": cfg["model"],
+            "started": datetime.now().isoformat(timespec="seconds"),
+            "status": "ok", "errors": []}
 
     if not last_commit.parents:
         from git import NULL_TREE
@@ -194,6 +227,8 @@ if __name__ == "__main__":
     for d in diffs:
         file_rel_path = d.b_path or d.a_path
         if not (file_rel_path and file_rel_path.lower().endswith((TARGET_EXT))):
+            continue
+        if d.deleted_file or d.b_blob is None:
             continue
 
         code = d.b_blob.data_stream.read().decode("utf-8-sig", errors="ignore")
@@ -218,6 +253,10 @@ if __name__ == "__main__":
             part = build_report(client, cfg, file_rel_path, code, diff_text, issues)
         except ModelError as e:
             print(f"Проверка не завершена: {e}")
+            meta.update(status="failed",
+                        errors=[f"{file_rel_path}: {e}"],
+                        duration_sec=round(time.time() - started, 1))
+            save_result(cfg, sha, None, meta)
             sys.exit(1)
 
         if analyzer_failed:
@@ -227,14 +266,22 @@ if __name__ == "__main__":
 
     if not report_parts:
         print("В коммите нет изменённых файлов 1С (.bsl/.os). Завершение.")
+        write_last_checked(cfg, sha)
         sys.exit(0)
 
     ai_report = "\n\n".join(report_parts)
 
+    meta["duration_sec"] = round(time.time() - started, 1)
+    save_result(cfg, sha, ai_report, meta)
+
     recipient_email = cfg["authors"].get(author, fallback_email)
-    if recipient_email:
-        send_email_report(cfg, recipient_email, ai_report)
-    else:
+    if not recipient_email:
         print("Ошибка: не найден email получателя.")
+        sys.exit(1)
+
+    if not send_email_report(cfg, recipient_email, ai_report):
+        sys.exit(1)
+
+    write_last_checked(cfg, sha)
 
     print("Конвейер завершил работу.")

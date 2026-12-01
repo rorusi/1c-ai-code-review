@@ -9,6 +9,8 @@
   "max_diff_chars": 3000,
   "max_issues_per_file": 15,
   "work_dir": "_bsl_tmp",
+  "reports_dir": "reports",
+  "state_dir": "state",
   "smtp_timeout_sec": 15,
   "smtp_server": "smtp.yandex.ru",
   "smtp_port": 465,
