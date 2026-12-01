@@ -1,6 +1,6 @@
 {
-  "repo_path": "C:\\Users\\rorusi\\AppData\\Local\\1C\\1cedtstart\\projects\\тест\\тестИИ",
-  "bsl_ls_path": "F:\\bsl-language-server\\bsl-language-server.exe",
+  "repo_path": "C:\\path\\to\\edt\\project",
+  "bsl_ls_path": "C:\\path\\to\\bsl-language-server.exe",
   "ollama_host": "http://localhost:11434",
   "model": "qwen3:14b",
   "num_ctx": 4096,
@@ -14,8 +14,8 @@
   "smtp_timeout_sec": 15,
   "smtp_server": "smtp.yandex.ru",
   "smtp_port": 465,
-  "smtp_user": "r0rusi@yandex.ru",
+  "smtp_user": "you@yandex.ru",
   "authors": {
-    "Aleksandr Koltakov": "r0rusi@yandex.ru"
+    "Имя автора в git": "you@yandex.ru"
   }
 }
